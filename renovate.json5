@@ -1,6 +1,5 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  description: "Renovate config for KICC",
   extends: [
     "config:best-practices", // best practices
     "customManagers:githubActionsVersions", // manages _VERSION variables in GitHub Action workflows
@@ -10,7 +9,9 @@
     ":separateMultipleMajorReleases", // separate major updates of dependencies into separate PRs
     ":timezone(Europe/Berlin)", // sets correct timezone for schedule based operations
     "security:openssf-scorecard", // show OpenSSF badge on pull requests to evaluate security health metrics for dependencies
+    ":automergeMinor",
   ],
+  updateNotScheduled: false,
   labels: ["renovate", "lifecycle"],
   lockFileMaintenance: {
     enabled: true,
@@ -33,6 +34,12 @@
       matchManagers: ["github-actions"],
       groupName: "GitHub Actions dependencies",
       groupSlug: "github-actions",
+    },
+    {
+      matchManagers: ["npm"],
+      matchUpdateTypes: ["minor", "patch"],
+      groupName: "npm: non-major updates",
+      groupSlug: "npm-non-major",
     },
   ],
 }
