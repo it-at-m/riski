@@ -1,11 +1,13 @@
 # FastAPI backend creation
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from app.agent import build_agent
 from app.api.routers.ag_ui import router as ag_ui_router
+from app.api.routers.retrieval import router as retrieval_router
 from app.api.routers.system import router as systems_router
 from app.core.observer import setup_langfuse
 from app.core.settings import BackendSettings, get_settings
+from app.mcp_server import create_mcp
 from app.utils.logging import getLogger
 from core.genai import create_embedding_model
 from fastapi import FastAPI
@@ -45,12 +47,27 @@ def create_app() -> FastAPI:
 
         # Build and assign the agent
         logger.info("Setting up the agent")
+        app.state.retrieval_config = {
+            "configurable": {
+                "vectorstore": vectorstore,
+                "db_sessionmaker": db_sessionmaker,
+                "top_k_docs": settings.top_k_docs,
+                "db_query_timeout_seconds": settings.db_query_timeout_seconds,
+                "db_query_total_timeout_seconds": settings.db_query_total_timeout_seconds,
+                "vectorstore_timeout_seconds": settings.vectorstore_timeout_seconds,
+                "force_vectorstore_timeout": settings.force_vectorstore_timeout,
+                "force_db_timeout": settings.force_db_timeout,
+            },
+            "callbacks": [lf_callback_handler],
+        }
         app.state.agent = await build_agent(
             vectorstore=vectorstore,
             db_sessionmaker=db_sessionmaker,
             callbacks=[lf_callback_handler],
             lf_client=lf_client,
+            retrieval_config=app.state.retrieval_config,
         )
+        app.state.document_checker = app.state.retrieval_config.pop("document_checker")
         logger.info("Agent setup complete")
 
         # initial db call to establish connection (longer waiting time for first request)
@@ -58,9 +75,13 @@ def create_app() -> FastAPI:
         async with db_engine.begin() as conn:
             await conn.execute(text("SELECT 1"))
         logger.info("Setup on startup complete")
-        yield
-        await pg_engine.close()
-        await db_engine.dispose()
+        try:
+            yield
+        finally:
+            try:
+                await pg_engine.close()
+            finally:
+                await db_engine.dispose()
 
     app = FastAPI(
         title="RISKI Backend",
@@ -74,6 +95,21 @@ def create_app() -> FastAPI:
     app.include_router(systems_router)
     app.include_router(ag_ui_router)
 
+    app.include_router(retrieval_router)
+
+    mcp = create_mcp(app)
+    mcp_app = mcp.http_app(path="/mcp", stateless_http=True)
+    backend_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def combined_lifespan(application: FastAPI):
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(backend_lifespan(application))
+            await stack.enter_async_context(mcp_app.lifespan(application))
+            yield
+
+    app.router.lifespan_context = combined_lifespan
+    app.router.routes.extend(mcp_app.routes)
     return app
 
 
