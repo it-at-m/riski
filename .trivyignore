@@ -1,5 +1,6 @@
 CVE-2026-103923 # katex@0.16.47 from mermaid@11.16.1 
 CVE-2026-118773 # glob@10.5.0 
+CVE-2026-137196 # glob@13.0.7
 CVE-2026-118764 # minimatch@10.2.6 
 CVE-2026-137199 # cross-spawn@7.0.6   
 CVE-2026-140006 # minimatch@9.0.9  
