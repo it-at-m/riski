@@ -1,14 +1,19 @@
 import asyncio
 import json
+from datetime import date
 from logging import Logger
 from typing import TypedDict
 
 from app.utils.logging import getLogger
-from core.model.data_models import File
+from core.db.paper_time_series import PaperTimeSeriesResult
+from core.db.paper_time_series import get_paper_time_series as query_paper_time_series
+from core.db.time_series_calendar import Aggregation, calendar_periods
+from core.model.data_models import File, PaperTypeEnum
 from langchain.tools import ToolException, ToolRuntime, tool
 from langchain_core.documents import Document
+from langchain_core.messages import AnyMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig, RunnableLambda
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import defer, selectinload
 from sqlmodel import select
@@ -238,3 +243,99 @@ async def get_agent_capabilities(config: RunnableConfig) -> tuple[str, dict]:
     except Exception as e:
         logger.error(f"Error in get_agent_capabilities tool: {e}", exc_info=True)
         raise ToolException(f"Failed to retrieve agent capabilities: {str(e)}")
+
+
+class PaperTimeSeriesArgs(BaseModel):
+    aggregation: Aggregation = Field(description="Calendar aggregation: month, quarter, or year.")
+    start_date: date | None = Field(default=None, description="Inclusive ISO date YYYY-MM-DD. Omit for earliest matching paper date.")
+    end_date: date | None = Field(default=None, description="Inclusive ISO date YYYY-MM-DD. Omit for latest matching paper date.")
+    paper_type: PaperTypeEnum | None = Field(
+        default=None,
+        description="Exact RIS paper type, e.g. Stadtratsantrag for motions or Stadtratsanfrage for inquiries. Omit for all types.",
+    )
+    faction: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=300,
+        description="Faction name, abbreviation or RIS URL. Matches explicit organization originators, not inferred party membership.",
+    )
+    person: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=300,
+        description="Person name or RIS URL. Matches explicit person originators. Prefer a full name or RIS URL to avoid ambiguity.",
+    )
+
+    @model_validator(mode="after")
+    def validate_filters_and_dates(self):
+        for value in (self.faction, self.person):
+            if value is not None and not value.strip():
+                raise ValueError("Faction and person filters must not be blank")
+        if self.start_date is not None and self.end_date is not None:
+            calendar_periods(self.start_date, self.end_date, self.aggregation)
+        return self
+
+
+@tool(
+    description=(
+        "Get chronologically ordered counts of RIS papers per calendar month, quarter or year from the database. "
+        "Use for counts, trends, comparisons over time and chart data, not for document content. "
+        "Supports date range, paper type, faction and person originator filters. "
+        "Counts use Paper.date, not necessarily the actual submission date; results describe stored RIS data only. "
+        "Use specific dates for relative time ranges and ask for clarification if a legislative term is ambiguous."
+    ),
+    args_schema=PaperTimeSeriesArgs,
+    parse_docstring=False,
+    response_format="content_and_artifact",
+)
+async def get_paper_time_series(
+    aggregation: Aggregation,
+    runtime: ToolRuntime[AgentContext],
+    config: RunnableConfig,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    paper_type: PaperTypeEnum | None = None,
+    faction: str | None = None,
+    person: str | None = None,
+) -> tuple[str, PaperTimeSeriesResult]:
+    """Return a JSON result and the identical structured chart-ready artifact."""
+    context = runtime.context if runtime.context is not None else config["configurable"]
+    db_sessionmaker = context["db_sessionmaker"]
+    timeout = context["db_query_total_timeout_seconds"]
+
+    async def execute() -> PaperTimeSeriesResult:
+        async with db_sessionmaker() as session:
+            return await query_paper_time_series(
+                session,
+                aggregation,
+                start_date=start_date,
+                end_date=end_date,
+                paper_type=paper_type,
+                faction=faction,
+                person=person,
+            )
+
+    try:
+        if context.get("force_db_timeout", False):
+            raise asyncio.TimeoutError("forced DB timeout for testing")
+        result = await asyncio.wait_for(execute(), timeout=timeout)
+    except asyncio.TimeoutError as exc:
+        logger.warning("Paper time series database query timed out")
+        raise ToolException("TIMEOUT: database query timed out") from exc
+    except ValueError as exc:
+        raise ToolException(str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Paper time series database query failed")
+        raise ToolException("Failed to retrieve paper time series") from exc
+    return json.dumps(result, ensure_ascii=False), result
+
+
+def latest_time_series_messages(messages: list[AnyMessage]) -> list[ToolMessage]:
+    """Find statistics results in the latest consecutive tool-call batch only."""
+    results = []
+    for message in reversed(messages):
+        if not isinstance(message, ToolMessage):
+            break
+        if message.name == get_paper_time_series.name:
+            results.append(message)
+    return list(reversed(results))
