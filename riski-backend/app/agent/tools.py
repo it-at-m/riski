@@ -1,14 +1,17 @@
 import asyncio
 import json
+from datetime import date
 from logging import Logger
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from app.utils.logging import getLogger
-from core.model.data_models import File
+from core.db.council_member_activity import CouncilMemberActivityResult, query_council_member_activity
+from core.model.data_models import File, PaperTypeEnum
 from langchain.tools import ToolException, ToolRuntime, tool
 from langchain_core.documents import Document
+from langchain_core.messages import AnyMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig, RunnableLambda
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import defer, selectinload
 from sqlmodel import select
@@ -238,3 +241,101 @@ async def get_agent_capabilities(config: RunnableConfig) -> tuple[str, dict]:
     except Exception as e:
         logger.error(f"Error in get_agent_capabilities tool: {e}", exc_info=True)
         raise ToolException(f"Failed to retrieve agent capabilities: {str(e)}")
+
+
+class CouncilMemberActivityArgs(BaseModel):
+    person: str | None = Field(
+        default=None, min_length=1, max_length=300, description="Full name, surname or exact RIS person URL. Omit for ranking."
+    )
+    paper_type: PaperTypeEnum | None = Field(
+        default=None, description="Exact RIS paper type. Omit for council motions, inquiries and supplementary motions."
+    )
+    start_date: date | None = Field(default=None, description="Inclusive ISO start date.")
+    end_date: date | None = Field(default=None, description="Inclusive ISO end date.")
+    ranking: Literal["descending", "ascending"] = Field(
+        default="descending", description="Sort ranking by count; descending for most active."
+    )
+    limit: int = Field(default=10, ge=1, le=100, description="Number of ranked persons; includes ties at the boundary.")
+    include_papers: bool = Field(default=False, description="Return associated papers for a specific person when requested.")
+    papers_offset: int = Field(default=0, ge=0, description="Offset for subsequent pages of associated papers.")
+    papers_limit: int = Field(default=100, ge=1, le=100, description="Maximum papers per page; exact total is always returned.")
+
+    @model_validator(mode="after")
+    def validate_request(self):
+        if self.person is not None and not self.person.strip():
+            raise ValueError("person must not be blank")
+        if self.include_papers and self.person is None:
+            raise ValueError("Paper lists require a specific person")
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError("start_date must be on or before end_date")
+        return self
+
+
+@tool(
+    description=(
+        "Get exact RIS council member activity counts, ranked persons, or papers submitted by an individual. "
+        "Use for who submitted the most motions, how many motions or inquiries a person submitted, and which papers. "
+        "Set paper_type to Stadtratsantrag for motions and Stadtratsanfrage for inquiries. "
+        "Use the full name or RIS person URL; ask for clarification if status is ambiguous_person. "
+        "Set include_papers when asked which papers; use papers_offset for further pages. "
+        "Counts reflect explicit RIS person originators, not verified council membership. "
+        "Omit dates for all available records; use concrete inclusive dates for relative periods."
+    ),
+    args_schema=CouncilMemberActivityArgs,
+    parse_docstring=False,
+    response_format="content_and_artifact",
+)
+async def get_council_member_activity(
+    runtime: ToolRuntime[AgentContext],
+    config: RunnableConfig,
+    person: str | None = None,
+    paper_type: PaperTypeEnum | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    ranking: Literal["descending", "ascending"] = "descending",
+    limit: int = 10,
+    include_papers: bool = False,
+    papers_offset: int = 0,
+    papers_limit: int = 100,
+) -> tuple[str, CouncilMemberActivityResult]:
+    context = runtime.context if runtime.context is not None else config["configurable"]
+
+    async def execute() -> CouncilMemberActivityResult:
+        async with context["db_sessionmaker"]() as session:
+            return await query_council_member_activity(
+                session,
+                person=person,
+                paper_type=paper_type,
+                start_date=start_date,
+                end_date=end_date,
+                ranking=ranking,
+                limit=limit,
+                include_papers=include_papers,
+                papers_offset=papers_offset,
+                papers_limit=papers_limit,
+            )
+
+    try:
+        if context.get("force_db_timeout", False):
+            raise asyncio.TimeoutError("forced DB timeout for testing")
+        result = await asyncio.wait_for(execute(), timeout=context["db_query_total_timeout_seconds"])
+    except asyncio.TimeoutError as exc:
+        logger.warning("Council member activity database query timed out")
+        raise ToolException("TIMEOUT: database query timed out") from exc
+    except ValueError as exc:
+        raise ToolException(str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Council member activity database query failed")
+        raise ToolException("Failed to retrieve council member activity") from exc
+    return json.dumps(result, ensure_ascii=False), result
+
+
+def latest_activity_messages(messages: list[AnyMessage]) -> list[ToolMessage]:
+    """Find statistics results in the latest consecutive tool-call batch only."""
+    results = []
+    for message in reversed(messages):
+        if not isinstance(message, ToolMessage):
+            break
+        if message.name == get_council_member_activity.name:
+            results.append(message)
+    return list(reversed(results))

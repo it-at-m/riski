@@ -24,6 +24,8 @@ from .state import (
 )
 from .tools import (
     get_agent_capabilities,
+    get_council_member_activity,
+    latest_activity_messages,
 )
 from .types import (
     AGENT_CAPABILITIES_PROMPT,
@@ -120,6 +122,8 @@ def _route_after_model(state: RiskiAgentState) -> str:
         return NODE_TOOLS
     if _is_capabilities_answer(state["messages"]):
         return END
+    if isinstance(last_message, AIMessage) and latest_activity_messages(state["messages"][:-1]):
+        return END
     if state.has_documents and state.all_checked:
         return END
     return NODE_GUARD
@@ -142,6 +146,8 @@ def _route_after_tools(state: RiskiAgentState) -> str:
     if state.has_error:
         return END
     last_message = state["messages"][-1] if state["messages"] else None
+    if latest_activity_messages(state["messages"]):
+        return NODE_MODEL
     if isinstance(last_message, ToolMessage) and last_message.name == get_agent_capabilities.name:
         return NODE_MODEL
     return NODE_GUARD
@@ -531,6 +537,17 @@ def build_riski_graph(
     """Build the RISKI agent graph with core nodes and guard pipeline."""
     tools = list(tools)
     model_with_tools = chat_model.bind_tools(tools)
+    if any(getattr(tool, "name", None) == get_council_member_activity.name for tool in tools):
+        system_prompt += (
+            "\n\nFor counts of papers submitted by individual persons, rankings across persons, or lists of papers "
+            "submitted by a person, use get_council_member_activity instead of retrieve_documents. "
+            "This overrides any earlier requirement to always retrieve documents for these activity queries. "
+            "When asked who submitted the most, use descending ranking and limit 1 (ties are included). "
+            "Use Stadtratsantrag for motions and Stadtratsanfrage for inquiries; omit dates if unspecified. "
+            "Ask for clarification on ambiguous_person; distinguish person_not_found from zero matching papers. "
+            "Do not imply a verified council roster. If papers_truncated is true, explain that the list is partial. "
+            "Do not mix statistical tools with document retrieval in the same tool batch."
+        )
     system_message = SystemMessage(content=system_prompt)
 
     # -- Node: call the model --
@@ -542,6 +559,43 @@ def build_riski_graph(
         On the first call (no documents yet) the model decides which tool to call.
         """
         relevant_docs = state.relevant_documents
+
+        # Database statistics are already grounded; they do not need document relevance checks.
+        activity_messages = latest_activity_messages(state["messages"])
+        if activity_messages:
+            # Exclude retrieval summaries (including any accidentally mixed tool batch).
+            history = [
+                msg
+                for msg in _sanitize_messages(state["messages"])
+                if not isinstance(msg, (ToolMessage, AIMessage)) or (isinstance(msg, AIMessage) and not msg.tool_calls)
+            ]
+            statistics = [{"status": getattr(msg, "status", "success"), "result": msg.content} for msg in activity_messages]
+            statistics_message = HumanMessage(
+                content=(
+                    "Answer the statistical part of the user's question using only the following database results. "
+                    "Do not invent numbers, document links or claims about database completeness. "
+                    "Zero counts mean no matching stored records, not proof of no real-world activity. "
+                    "If a tool failed, explain that the figures could not be retrieved. "
+                    "For ambiguous_person ask which candidate is meant; for person_not_found report no match, not zero. "
+                    "Preserve exact counts, ties and paper identifiers; disclose truncated lists. "
+                    "Use the user's language. Return a concise answer, optionally with a Markdown table.\n"
+                    + json.dumps(statistics, ensure_ascii=False)
+                )
+            )
+            try:
+                if force_llm_timeout:
+                    raise APITimeoutError.__new__(APITimeoutError)
+                response = await chat_model.ainvoke([system_message, *history, statistics_message])
+            except APITimeoutError:
+                logger.warning("call_model: council member activity generation timed out.")
+                return {
+                    "messages": [],
+                    "error_info": ErrorInfo(
+                        error_type="timeout",
+                        message="Die Anfrage hat zu lange gedauert. Bitte versuchen Sie es in Kürze erneut.",
+                    ),
+                }
+            return {"messages": [response]}
 
         # -- Capabilities pass: model was routed back after get_agent_capabilities --
         # With add_messages the full history is intact, so state["messages"] already
@@ -735,6 +789,10 @@ def build_riski_graph(
                         message=("Die Anfrage hat zu lange gedauert. Bitte versuchen Sie es in Kürze erneut."),
                     ),
                 }
+
+        # Keep the complete tool-call batch so message IDs remain paired.
+        if latest_activity_messages(tool_messages):
+            return {"messages": tool_messages}
 
         # -- Short-circuit for get_agent_capabilities -------------------------
         for msg in tool_messages:
