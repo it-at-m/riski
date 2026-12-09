@@ -11,7 +11,6 @@ from sqlalchemy.orm import RelationshipProperty
 from sqlmodel import Session, select
 
 from core.db.db import get_session
-from core.logtools import getLogger
 from core.model.data_models import (
     RIS_NAME_OBJECT,
     RIS_PARSED_DB_OBJECT,
@@ -27,6 +26,7 @@ from core.model.data_models import (
     PaperTypeEnum,
     Person,
 )
+from src.logtools import getLogger
 
 T = TypeVar("T", bound=RIS_PARSED_DB_OBJECT)
 N = TypeVar("N", bound=RIS_NAME_OBJECT)
