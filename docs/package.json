@@ -1,7 +1,7 @@
 {
   "dependencies": {
     "brace-expansion": "^5.0.9",
-    "dompurify": "^3.4.13",
+    "dompurify": "^3.5.1",
     "esbuild": "^0.28.2",
     "js-yaml": "^5.2.3",
     "linkify-it": "^6.1.0",
