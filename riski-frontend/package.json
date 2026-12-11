@@ -35,6 +35,13 @@
   },
   "license": "MIT",
   "name": "riski-frontend",
+  "overrides": {
+    "@vue/test-utils": {
+      "js-beautify": {
+        "glob": "14.0.6"
+      }
+    }
+  },
   "private": true,
   "scripts": {
     "build": "vue-tsc --build --noCheck && vite build && npm run post-build",
