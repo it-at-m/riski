@@ -654,7 +654,10 @@ def build_riski_graph(
                 docs_payload = {"statistics": state.statistics, "documents": [], "proposals": []}
                 synthetic_context = HumanMessage(
                     content=(
-                        "Answer using the validated SQL statistics. Copy counts exactly; state the filters and date range. "
+                        "Answer using the validated statistics and copy counts exactly. "
+                        "Express the relevant document type, date range, and other applicable restrictions naturally, "
+                        "without technical filter syntax or internal field names such as paper_type. "
+                        "Do not mention SQL or other implementation details unless the user explicitly asks about them. "
                         "Empty faction rows mean no matching factions, not missing documents. "
                         "Return empty documents and proposals lists."
                     )
