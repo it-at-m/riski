@@ -3,11 +3,11 @@
 from contextlib import asynccontextmanager
 from datetime import date
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from app.agent import tools as module
-from app.agent.riski_agent import NODE_GUARD, NODE_MODEL, _route_after_model, _route_after_tools
+from app.agent.riski_agent import NODE_GUARD, NODE_MODEL, _route_after_model, _route_after_tools, build_riski_graph
 from app.agent.state import RiskiAgentState
 from langchain.tools import ToolException
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -75,3 +75,57 @@ async def test_tool_passes_filters_and_returns_identical_json_artifact(monkeypat
     with pytest.raises(ToolException, match="TIMEOUT:"):
         await module.get_paper_time_series.coroutine("year", runtime, config)
     assert query.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit_dates", [False, True])
+async def test_range_limit_error_is_returned_to_the_model(monkeypatch, explicit_dates):
+    query = AsyncMock(side_effect=ValueError("Date range exceeds 600 periods; use a coarser aggregation or shorter range"))
+    monkeypatch.setattr(module, "query_paper_time_series", query)
+
+    @asynccontextmanager
+    async def sessionmaker():
+        yield object()
+
+    args = {"aggregation": "month"}
+    if explicit_dates:
+        args.update({"start_date": "1900-01-01", "end_date": "2000-01-01"})
+    chat = MagicMock()
+    chat.bind_tools.return_value.ainvoke = AsyncMock(
+        return_value=AIMessage(content="", tool_calls=[{"name": "get_paper_time_series", "args": args, "id": "series"}])
+    )
+    chat.ainvoke = AsyncMock(return_value=AIMessage(content="Please choose a shorter range or a coarser aggregation."))
+    graph = build_riski_graph(chat_model=chat, relevance_check_model=MagicMock(), tools=[module.get_paper_time_series]).compile()
+
+    result = await graph.ainvoke(
+        {"messages": [HumanMessage(content="Show monthly statistics")]},
+        config={"configurable": {"db_sessionmaker": sessionmaker, "db_query_total_timeout_seconds": 1}},
+    )
+
+    error = next(message for message in result["messages"] if isinstance(message, ToolMessage))
+    assert error.status == "error"
+    assert "600 periods" in error.content
+    assert "600 periods" in chat.ainvoke.await_args.args[0][-1].content
+    assert result["messages"][-1].content.startswith("Please choose a shorter range")
+    assert not result.get("error_info")
+
+
+@pytest.mark.asyncio
+async def test_tool_timeout_still_returns_timeout_error(monkeypatch):
+    query = AsyncMock()
+    monkeypatch.setattr(module, "query_paper_time_series", query)
+    chat = MagicMock()
+    chat.bind_tools.return_value.ainvoke = AsyncMock(
+        return_value=AIMessage(content="", tool_calls=[{"name": "get_paper_time_series", "args": {"aggregation": "year"}, "id": "series"}])
+    )
+    chat.ainvoke = AsyncMock()
+    graph = build_riski_graph(chat_model=chat, relevance_check_model=MagicMock(), tools=[module.get_paper_time_series]).compile()
+
+    result = await graph.ainvoke(
+        {"messages": [HumanMessage(content="Show yearly statistics")]},
+        config={"configurable": {"db_sessionmaker": MagicMock(), "db_query_total_timeout_seconds": 1, "force_db_timeout": True}},
+    )
+
+    assert result["error_info"].error_type == "timeout"
+    query.assert_not_awaited()
+    chat.ainvoke.assert_not_awaited()

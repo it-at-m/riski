@@ -4,12 +4,14 @@ from logging import Logger
 from typing import Any, Iterable
 
 from app.utils.logging import getLogger
+from langchain.tools import ToolException
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langfuse.model import TextPromptClient
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
+from langgraph.prebuilt.tool_node import ToolInvocationError
 from langgraph.types import Send
 from openai import APITimeoutError, BadRequestError
 
@@ -26,6 +28,7 @@ from .tools import (
     get_agent_capabilities,
     get_paper_time_series,
     latest_time_series_messages,
+    retrieve_documents,
 )
 from .types import (
     AGENT_CAPABILITIES_PROMPT,
@@ -136,18 +139,35 @@ def _route_after_collect(state: RiskiAgentState) -> str:
     return NODE_MODEL
 
 
+def _latest_retrieval_messages(messages: list[AnyMessage]) -> list[ToolMessage]:
+    """Return document-retrieval results from the current consecutive tool batch."""
+    results = []
+    for message in reversed(messages):
+        if not isinstance(message, ToolMessage):
+            break
+        if message.name == retrieve_documents.name:
+            results.append(message)
+    return list(reversed(results))
+
+
+def _has_retrieved_documents(messages: list[ToolMessage]) -> bool:
+    return any(isinstance(msg.artifact, dict) and bool(msg.artifact.get("documents")) for msg in messages)
+
+
 def _route_after_tools(state: RiskiAgentState) -> str:
     """Route after the tools node.
 
     - ``has_error`` is set (e.g. timeout) → END immediately, preserving error_info.
-    - ``get_agent_capabilities`` was called → back to model for final LLM answer.
+    - Mixed statistics and document results → guard when documents exist.
+    - Statistics-only or capabilities results → model for the final answer.
     - Otherwise → guard as usual.
     """
     if state.has_error:
         return END
     last_message = state["messages"][-1] if state["messages"] else None
     if latest_time_series_messages(state["messages"]):
-        return NODE_MODEL
+        retrieval_messages = _latest_retrieval_messages(state["messages"])
+        return NODE_GUARD if _has_retrieved_documents(retrieval_messages) else NODE_MODEL
     if isinstance(last_message, ToolMessage) and last_message.name == get_agent_capabilities.name:
         return NODE_MODEL
     return NODE_GUARD
@@ -455,6 +475,9 @@ def build_guard_nodes(
         logger.info("Guard: %d/%d documents passed relevance check.", len(relevant), total)
 
         if not relevant:
+            if latest_time_series_messages(state["messages"]) and _latest_retrieval_messages(state["messages"]):
+                # The statistics are still usable even if no document passed the guard.
+                return {"tracked_proposals": []}
             logger.info("Guard: No documents survived relevance check. Returning no-results response.")
             rejection_reasons = [
                 {"name": d.metadata.get("name", d.metadata.get("title", d.id or "Dokument")), "reason": d.relevance_reason}
@@ -540,11 +563,11 @@ def build_riski_graph(
     if any(getattr(tool, "name", None) == get_paper_time_series.name for tool in tools):
         system_prompt += (
             "\n\nFor questions about paper counts, trends, or time series, use get_paper_time_series "
-            "instead of retrieve_documents. This overrides any earlier requirement to always retrieve documents. "
+            "instead of retrieve_documents. For questions requiring both statistics and content, call both tools. "
+            "This overrides any earlier requirement to always retrieve documents for statistics-only questions. "
             "Use Stadtratsantrag for council motions and Stadtratsanfrage for council inquiries. "
             "For relative date ranges use concrete inclusive dates; do not guess an ambiguous legislative term. "
-            "The time series counts stored RIS paper dates, not independently verified submission dates. "
-            "Do not combine a time-series request with document retrieval in the same tool batch."
+            "The time series counts stored RIS paper dates, not independently verified submission dates."
         )
     system_message = SystemMessage(content=system_prompt)
 
@@ -560,21 +583,33 @@ def build_riski_graph(
 
         # Database statistics are already grounded; they do not need document relevance checks.
         time_series_messages = latest_time_series_messages(state["messages"])
-        if time_series_messages:
-            # Exclude retrieval summaries (including any accidentally mixed tool batch).
+        retrieval_messages = _latest_retrieval_messages(state["messages"])
+        has_checked_documents = bool(
+            retrieval_messages and _has_retrieved_documents(retrieval_messages) and state.all_checked and relevant_docs
+        )
+        if time_series_messages and not has_checked_documents:
             history = [
                 msg
                 for msg in _sanitize_messages(state["messages"])
                 if not isinstance(msg, (ToolMessage, AIMessage)) or (isinstance(msg, AIMessage) and not msg.tool_calls)
             ]
             statistics = [{"status": getattr(msg, "status", "success"), "result": msg.content} for msg in time_series_messages]
+            retrieval_context = ""
+            if retrieval_messages:
+                retrieval_statuses = [getattr(msg, "status", "success") for msg in retrieval_messages]
+                retrieval_context = (
+                    "Document retrieval was also requested but no relevant documents are available. "
+                    "Report failed searches as failures, not as successful searches with no results. "
+                    f"Retrieval statuses: {json.dumps(retrieval_statuses)}. "
+                )
             statistics_message = HumanMessage(
                 content=(
                     "Answer the statistical part of the user's question using only the following database results. "
                     "Do not invent numbers, document links or claims about database completeness. "
                     "Zero counts mean no matching stored records, not proof of no real-world activity. "
-                    "If a tool failed, explain that the figures could not be retrieved. "
+                    "If a tool failed, explain its error and how to correct the request when possible. "
                     "Use the user's language. Return a concise answer, optionally with a Markdown table.\n"
+                    + retrieval_context
                     + json.dumps(statistics, ensure_ascii=False)
                 )
             )
@@ -634,6 +669,18 @@ def build_riski_graph(
                 "documents": [d.model_dump(mode="json", exclude={"is_checked", "is_relevant", "relevance_reason"}) for d in relevant_docs],
                 "proposals": [p.model_dump(mode="json") for p in state.tracked_proposals],
             }
+            if time_series_messages and retrieval_messages:
+                docs_payload["time_series"] = [
+                    {"status": getattr(msg, "status", "success"), "result": msg.content} for msg in time_series_messages
+                ]
+                synthetic_context = HumanMessage(
+                    content=(
+                        "Answer using the relevant documents and time-series results below. "
+                        "Copy counts exactly, explain tool errors and possible corrections, and do not invent numbers or document links. "
+                        "Zero counts mean no matching stored records, not proof of no real-world activity. "
+                        "Do not claim database completeness or infer submission dates from stored paper dates."
+                    )
+                )
             docs_message = HumanMessage(content=json.dumps(docs_payload))
 
             # Strip AIMessage(tool_calls)/ToolMessage pairs — they are no longer
@@ -729,7 +776,15 @@ def build_riski_graph(
         return result
 
     # -- Node: run tools and write tracked state directly --
-    tool_node = ToolNode(tools)
+    def handle_tool_error(error: ToolException) -> str:
+        if isinstance(error, ToolInvocationError) and error.tool_name == get_paper_time_series.name:
+            # ToolNode filters model-level validation errors, including the range limit.
+            messages = [detail["msg"] for detail in error.source.errors(include_input=False, include_url=False) if not detail["loc"]]
+            if messages:
+                return f"{error.message}\n" + "\n".join(messages)
+        return str(error)
+
+    tool_node = ToolNode(tools, handle_tool_errors=handle_tool_error)
 
     async def run_tools(state: RiskiAgentState) -> RiskiAgentStateUpdate:
         """Run tools via ToolNode and extract tracked state from the artifact.
@@ -786,13 +841,9 @@ def build_riski_graph(
                     ),
                 }
 
-        # Keep the complete tool-call batch so message IDs remain paired.
-        if latest_time_series_messages(tool_messages):
-            return {"messages": tool_messages}
-
         # -- Short-circuit for get_agent_capabilities -------------------------
         for msg in tool_messages:
-            if isinstance(msg, ToolMessage) and msg.name == get_agent_capabilities.name:
+            if isinstance(msg, ToolMessage) and msg.name == get_agent_capabilities.name and not latest_time_series_messages(tool_messages):
                 # Return only the ToolMessage – the model node will do the final LLM call
                 return {"messages": [msg]}
 

@@ -437,7 +437,7 @@ async def query_faction_activity(
     )
 
     if faction_name and faction_name.strip():
-        normalized = faction_name.strip().casefold()
+        normalized = func.lower(faction_name.strip())
         counts_statement = counts_statement.where(
             or_(
                 func.lower(Organization.name) == normalized,
