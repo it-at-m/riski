@@ -10,9 +10,10 @@ from app.utils.logging import getLogger
 from core.genai import create_embedding_model
 from fastapi import FastAPI
 from langchain_postgres import PGEngine, PGVectorStore
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.ext.asyncio.engine import AsyncEngine
 from sqlmodel import text
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 logger = getLogger()
 
@@ -36,6 +37,7 @@ def create_app() -> FastAPI:
 
         db_sessionmaker: async_sessionmaker[AsyncSession] = async_sessionmaker(
             bind=db_engine,
+            class_=AsyncSession,
             expire_on_commit=False,
         )
         vectorstore, pg_engine = await build_vectorstore(settings, db_engine)

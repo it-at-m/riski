@@ -20,6 +20,7 @@ from core.model.data_models import (
 )
 from sqlalchemy import create_engine, event
 from sqlalchemy.dialects import postgresql
+from sqlmodel import Session
 
 
 @pytest.mark.parametrize(
@@ -148,7 +149,8 @@ def paper_session():
         insert_paper(8, datetime(2024, 3, 10), orgs=(green,), people=(alice,))
         insert_paper(8, datetime(2024, 3, 10), orgs=(green,), people=(alice,))
         insert_paper(10, datetime(2024, 3, 20), orgs=(deleted_org,), people=(deleted_person,))
-        yield SimpleNamespace(execute=AsyncMock(side_effect=connection.execute))
+        with Session(bind=connection) as session:
+            yield SimpleNamespace(exec=AsyncMock(side_effect=session.exec))
     engine.dispose()
 
 

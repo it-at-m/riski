@@ -3,8 +3,8 @@
 from datetime import date, datetime, time
 from typing import TypedDict
 
-from sqlalchemy import DateTime, distinct, func, literal_column, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import DateTime, distinct, func, literal_column, or_, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from core.db.time_series_calendar import Aggregation, calendar_periods
 from core.model.data_models import (
@@ -164,7 +164,7 @@ async def get_paper_time_series(
         faction=faction,
         person=person,
     )
-    rows = (await session.execute(statement)).all()
+    rows = (await session.exec(statement)).all()
     counts = {bucket.date(): int(count) for bucket, count, _, _ in rows}
     first = start_date if start_date is not None else min((first.date() for _, _, first, _ in rows), default=None)
     last = end_date if end_date is not None else max((last.date() for _, _, _, last in rows), default=None)
