@@ -125,6 +125,77 @@ async def test_ambiguous_names(paper_session):
 
 
 @pytest.mark.asyncio
+async def test_empty_ris_ids_use_distinct_database_ids(paper_session):
+    ada, berta = uuid4(), uuid4()
+    for key, given in ((ada, "Ada"), (berta, "Berta")):
+        await paper_session.execute(
+            Person.__table__.insert().values(db_id=key, id="", givenName=given, familyName="Ohne", phone=[], email=[], status=[])
+        )
+
+    for number, people in (("ada", [ada]), ("berta", [berta]), ("shared", [ada, berta])):
+        paper_id = uuid4()
+        await paper_session.execute(
+            Paper.__table__.insert().values(
+                db_id=paper_id,
+                id=f"https://example.test/paper/{number}",
+                date=datetime(2024, 2, 1),
+                paper_type=PaperTypeEnum.COUNCIL_PROPOSAL.value,
+            )
+        )
+        for person_id in people:
+            await paper_session.execute(PaperOriginatorPersonLink.__table__.insert().values(paper_id=paper_id, person_id=person_id))
+
+    ambiguous = await query_council_member_activity(paper_session, person="Ohne")
+    assert ambiguous["status"] == "ambiguous_person"
+    assert {candidate["person_id"] for candidate in ambiguous["candidates"]} == {str(ada), str(berta)}
+
+    for person in ("Ada Ohne", str(ada)):
+        result = await query_council_member_activity(paper_session, person=person, include_papers=True)
+        assert result["members"] == [{"person_id": str(ada), "name": "Ada Ohne", "count": 2}]
+        assert {paper["id"] for paper in result["papers"]} == {
+            "https://example.test/paper/ada",
+            "https://example.test/paper/shared",
+        }
+
+    ranking = await query_council_member_activity(paper_session, limit=100)
+    members = {member["person_id"]: member for member in ranking["members"]}
+    assert members[str(ada)]["count"] == 2
+    assert members[str(berta)]["count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_nonempty_ris_ids_still_merge_duplicate_person_rows(paper_session):
+    first, second = uuid4(), uuid4()
+    ris_id = "https://example.test/person/duplicate"
+    for key in (first, second):
+        await paper_session.execute(
+            Person.__table__.insert().values(
+                db_id=key, id=ris_id, givenName="Duplicate", familyName="Person", phone=[], email=[], status=[]
+            )
+        )
+    for number, person_id in (("same", first), ("same", second), ("other", second)):
+        paper_id = uuid4()
+        await paper_session.execute(
+            Paper.__table__.insert().values(
+                db_id=paper_id,
+                id=f"https://example.test/paper/{number}",
+                date=datetime(2024, 2, 1),
+                paper_type=PaperTypeEnum.COUNCIL_PROPOSAL.value,
+            )
+        )
+        await paper_session.execute(PaperOriginatorPersonLink.__table__.insert().values(paper_id=paper_id, person_id=person_id))
+
+    result = await query_council_member_activity(paper_session, person=ris_id, include_papers=True)
+    assert result["members"] == [{"person_id": ris_id, "name": "Duplicate Person", "count": 2}]
+    assert {paper["id"] for paper in result["papers"]} == {
+        "https://example.test/paper/same",
+        "https://example.test/paper/other",
+    }
+    ranking = await query_council_member_activity(paper_session, limit=100)
+    assert [member["count"] for member in ranking["members"] if member["person_id"] == ris_id] == [2]
+
+
+@pytest.mark.asyncio
 async def test_invalid_args(paper_session):
     with pytest.raises(ValueError):
         await query_council_member_activity(paper_session, include_papers=True)

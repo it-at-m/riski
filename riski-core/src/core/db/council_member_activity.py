@@ -2,8 +2,9 @@
 
 from datetime import date, datetime, time
 from typing import TypedDict
+from uuid import UUID
 
-from sqlmodel import func, or_, select, true
+from sqlmodel import and_, case, func, or_, select, true
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from core.model.data_models import Paper, PaperOriginatorPersonLink, PaperTypeEnum, Person
@@ -41,6 +42,9 @@ class CouncilMemberActivityResult(TypedDict):
 P = Paper.__table__
 PERSON = Person.__table__
 LINK = PaperOriginatorPersonLink.__table__
+# Keep URL and UUID identities separate so a missing URL never merges people.
+PERSON_RIS_ID = func.nullif(PERSON.c.id, "")
+PERSON_DB_ID = case((PERSON_RIS_ID.is_(None), PERSON.c.db_id), else_=None)
 
 
 def _paper_conditions(paper_type, start_date, end_date):
@@ -67,43 +71,61 @@ def _paper_conditions(paper_type, start_date, end_date):
 
 
 def _name(row):
-    return row.name or " ".join(part for part in (row.givenName, row.familyName) if part) or row.id
+    return row.name or " ".join(part for part in (row.givenName, row.familyName) if part) or _person_id(row)
+
+
+def _person_id(row) -> str:
+    return row.person_id if row.person_id is not None else str(row.person_db_id)
 
 
 def _person_query(person):
     full_name = func.trim(func.coalesce(PERSON.c.givenName, "") + " " + func.coalesce(PERSON.c.familyName, ""))
     reverse_name = func.trim(func.coalesce(PERSON.c.familyName, "") + " " + func.coalesce(PERSON.c.givenName, ""))
-    # Full name, surname or exact RIS ID; no fuzzy substring merging of people.
+    try:
+        db_id = UUID(person)
+    except ValueError:
+        db_id = None
+
+    # Full name, surname, exact RIS ID or fallback DB ID; no fuzzy substring merging.
+    matches = [
+        PERSON.c.id == person,
+        func.lower(PERSON.c.name) == func.lower(person),
+        func.lower(PERSON.c.familyName) == func.lower(person),
+        func.lower(full_name) == func.lower(person),
+        func.lower(reverse_name) == func.lower(person),
+    ]
+    if db_id is not None:
+        matches.append(and_(PERSON_RIS_ID.is_(None), PERSON.c.db_id == db_id))
     return (
-        select(PERSON.c.id, PERSON.c.name, PERSON.c.givenName, PERSON.c.familyName)
-        .where(
-            PERSON.c.deleted.is_not(True),
-            or_(
-                PERSON.c.id == person,
-                func.lower(PERSON.c.name) == func.lower(person),
-                func.lower(PERSON.c.familyName) == func.lower(person),
-                func.lower(full_name) == func.lower(person),
-                func.lower(reverse_name) == func.lower(person),
-            ),
-        )
+        select(PERSON_RIS_ID.label("person_id"), PERSON_DB_ID.label("person_db_id"), PERSON.c.name, PERSON.c.givenName, PERSON.c.familyName)
+        .where(PERSON.c.deleted.is_not(True), or_(*matches))
         .distinct()
-        .order_by(PERSON.c.id, PERSON.c.name, PERSON.c.givenName, PERSON.c.familyName)
+        .order_by(PERSON_RIS_ID, PERSON_DB_ID, PERSON.c.name, PERSON.c.givenName, PERSON.c.familyName)
     )
 
 
-def _matching_papers(conditions, person_id=None):
+def _matching_papers(conditions, person_identity=None):
     query = (
-        select(PERSON.c.id.label("person_id"), P.c.id.label("paper_id"), P.c.reference, P.c.name, P.c.date, P.c.paper_type)
+        select(
+            PERSON_RIS_ID.label("person_id"),
+            PERSON_DB_ID.label("person_db_id"),
+            P.c.id.label("paper_id"),
+            P.c.reference,
+            P.c.name,
+            P.c.date,
+            P.c.paper_type,
+        )
         .select_from(PERSON.join(LINK, PERSON.c.db_id == LINK.c.person_id).join(P, P.c.db_id == LINK.c.paper_id))
         .where(PERSON.c.deleted.is_not(True), *conditions)
     )
-    if person_id is not None:
-        query = query.where(PERSON.c.id == person_id)
+    if person_identity is not None:
+        person_id, person_db_id = person_identity
+        query = query.where(PERSON.c.id == person_id if person_id is not None else PERSON.c.db_id == person_db_id)
     # Deduplicate duplicate storage rows by stable RIS paper URL; deterministic representative.
     return query.add_columns(
         func.row_number()
         .over(
-            partition_by=(PERSON.c.id, P.c.id),
+            partition_by=(PERSON_RIS_ID, PERSON_DB_ID, P.c.id),
             order_by=(P.c.date.desc().nulls_last(), P.c.db_id),
         )
         .label("row_number")
@@ -157,13 +179,13 @@ async def query_council_member_activity(
     }
     if person is not None:
         rows = (await session.exec(_person_query(person))).all()
-        by_id = {row.id: row for row in rows}
+        by_id = {(row.person_id, row.person_db_id): row for row in rows}
         if len(by_id) != 1:
             result["status"] = "ambiguous_person" if by_id else "person_not_found"
-            result["candidates"] = [{"person_id": row.id, "name": _name(row)} for row in by_id.values()]
+            result["candidates"] = [{"person_id": _person_id(row), "name": _name(row)} for row in by_id.values()]
             return result
         row = next(iter(by_id.values()))
-        papers = _matching_papers(conditions, row.id)
+        papers = _matching_papers(conditions, (row.person_id, row.person_db_id))
         filtered = select(papers).where(papers.c.row_number == 1).cte("distinct_papers")
         # Count and page in one database statement; even an empty page retains the total.
         total = select(func.count()).select_from(filtered).scalar_subquery()
@@ -197,14 +219,14 @@ async def query_council_member_activity(
             result["papers_truncated"] = papers_offset + len(result["papers"]) < count
         else:
             count = int((await session.exec(select(total))).one())
-        result["members"] = [{"person_id": row.id, "name": _name(row), "count": count}]
+        result["members"] = [{"person_id": _person_id(row), "name": _name(row), "count": count}]
         return result
 
     papers = _matching_papers(conditions)
     counts = (
-        select(papers.c.person_id, func.count().label("count"))
+        select(papers.c.person_id, papers.c.person_db_id, func.count().label("count"))
         .where(papers.c.row_number == 1)
-        .group_by(papers.c.person_id)
+        .group_by(papers.c.person_id, papers.c.person_db_id)
         .cte("member_counts")
     )
     order = counts.c.count.desc() if ranking == "descending" else counts.c.count.asc()
@@ -213,22 +235,31 @@ async def query_council_member_activity(
     # One deterministic display name per stable person ID.
     names = (
         select(
-            PERSON.c.id,
+            PERSON_RIS_ID.label("person_id"),
+            PERSON_DB_ID.label("person_db_id"),
             PERSON.c.name,
             PERSON.c.givenName,
             PERSON.c.familyName,
-            func.row_number().over(partition_by=PERSON.c.id, order_by=PERSON.c.db_id).label("rn"),
+            func.row_number().over(partition_by=(PERSON_RIS_ID, PERSON_DB_ID), order_by=PERSON.c.db_id).label("rn"),
         )
         .where(PERSON.c.deleted.is_not(True))
         .cte("person_names")
     )
     statement = (
-        select(names.c.id, names.c.name, names.c.givenName, names.c.familyName, counts.c.count)
-        .select_from(counts.join(names, counts.c.person_id == names.c.id))
+        select(names.c.person_id, names.c.person_db_id, names.c.name, names.c.givenName, names.c.familyName, counts.c.count)
+        .select_from(
+            counts.join(
+                names,
+                or_(
+                    and_(counts.c.person_id.is_not(None), counts.c.person_id == names.c.person_id),
+                    and_(counts.c.person_id.is_(None), counts.c.person_db_id == names.c.person_db_id),
+                ),
+            )
+        )
         .where(names.c.rn == 1, counts.c.count >= cutoff if ranking == "descending" else counts.c.count <= cutoff)
-        .order_by(order, counts.c.person_id)
+        .order_by(order, counts.c.person_id, counts.c.person_db_id)
     )
     result["members"] = [
-        {"person_id": row.id, "name": _name(row), "count": int(row.count)} for row in (await session.exec(statement)).all()
+        {"person_id": _person_id(row), "name": _name(row), "count": int(row.count)} for row in (await session.exec(statement)).all()
     ]
     return result
