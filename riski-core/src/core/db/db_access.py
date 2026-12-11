@@ -6,12 +6,9 @@ from datetime import time as datetime_time
 from functools import wraps
 from typing import List, Literal, TypeVar, overload
 
-from sqlalchemy import and_, distinct, func, inspect, or_
-from sqlalchemy.orm import RelationshipProperty
-from sqlmodel import Session, select
+from sqlmodel import Session, and_, distinct, func, inspect, or_, select
 
 from core.db.db import get_session
-from core.logtools import getLogger
 from core.model.data_models import (
     RIS_NAME_OBJECT,
     RIS_PARSED_DB_OBJECT,
@@ -27,6 +24,7 @@ from core.model.data_models import (
     PaperTypeEnum,
     Person,
 )
+from src.logtools import getLogger
 
 T = TypeVar("T", bound=RIS_PARSED_DB_OBJECT)
 N = TypeVar("N", bound=RIS_NAME_OBJECT)
@@ -213,7 +211,7 @@ def update_object(obj, obj_db, session: Session) -> None:
         updated_value = None
 
         # ---------- relationships ----------
-        if isinstance(attr, RelationshipProperty):
+        if name in mapper.relationships:
             if attr.uselist:
                 if incoming is None:
                     updated_value = []
