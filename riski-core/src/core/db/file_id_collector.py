@@ -1,6 +1,6 @@
 from logging import Logger
 
-from core.logtools import getLogger
+from src.logtools import getLogger
 
 file_ids: list[str] = []
 logger: Logger = getLogger()
