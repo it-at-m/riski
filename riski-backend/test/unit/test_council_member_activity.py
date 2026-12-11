@@ -1,4 +1,4 @@
-"""Exercise real SQLAlchemy queries against the existing SQLite paper fixture."""
+"""Exercise SQLModel queries against the existing SQLite paper fixture."""
 
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -9,6 +9,7 @@ import pytest
 from core.db.council_member_activity import query_council_member_activity
 from core.model.data_models import Paper, PaperOriginatorPersonLink, PaperTypeEnum, Person
 from sqlalchemy import create_engine
+from sqlmodel import Session
 
 
 @pytest.fixture
@@ -63,7 +64,8 @@ def paper_session():
         insert_paper(8, datetime(2024, 3, 10), people=(alice,))
         insert_paper(8, datetime(2024, 3, 10), people=(alice,))
         insert_paper(10, datetime(2024, 3, 20), people=(deleted_person,))
-        yield SimpleNamespace(execute=AsyncMock(side_effect=connection.execute))
+        with Session(bind=connection) as session:
+            yield SimpleNamespace(exec=AsyncMock(side_effect=session.exec), execute=AsyncMock(side_effect=connection.execute))
     engine.dispose()
 
 

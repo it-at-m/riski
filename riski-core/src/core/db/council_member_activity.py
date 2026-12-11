@@ -3,8 +3,8 @@
 from datetime import date, datetime, time
 from typing import TypedDict
 
-from sqlalchemy import func, or_, select, true
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import func, or_, select, true
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from core.model.data_models import Paper, PaperOriginatorPersonLink, PaperTypeEnum, Person
 
@@ -156,7 +156,7 @@ async def query_council_member_activity(
         "papers_truncated": False,
     }
     if person is not None:
-        rows = (await session.execute(_person_query(person))).all()
+        rows = (await session.exec(_person_query(person))).all()
         by_id = {row.id: row for row in rows}
         if len(by_id) != 1:
             result["status"] = "ambiguous_person" if by_id else "person_not_found"
@@ -181,7 +181,7 @@ async def query_council_member_activity(
                 .select_from(totals.outerjoin(page, true()))
                 .order_by(page.c.date.desc().nulls_last(), page.c.paper_id)
             )
-            page_rows = (await session.execute(statement)).all()
+            page_rows = (await session.exec(statement)).all()
             count = int(page_rows[0].total)
             result["papers"] = [
                 {
@@ -196,7 +196,7 @@ async def query_council_member_activity(
             ]
             result["papers_truncated"] = papers_offset + len(result["papers"]) < count
         else:
-            count = int((await session.execute(select(total))).scalar_one())
+            count = int((await session.exec(select(total))).one())
         result["members"] = [{"person_id": row.id, "name": _name(row), "count": count}]
         return result
 
@@ -229,6 +229,6 @@ async def query_council_member_activity(
         .order_by(order, counts.c.person_id)
     )
     result["members"] = [
-        {"person_id": row.id, "name": _name(row), "count": int(row.count)} for row in (await session.execute(statement)).all()
+        {"person_id": row.id, "name": _name(row), "count": int(row.count)} for row in (await session.exec(statement)).all()
     ]
     return result

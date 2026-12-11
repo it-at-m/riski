@@ -6,9 +6,8 @@ from datetime import time as datetime_time
 from functools import wraps
 from typing import List, Literal, TypeVar, overload
 
-from sqlalchemy import and_, distinct, func, inspect, or_
-from sqlalchemy.orm import RelationshipProperty
-from sqlmodel import Session, select
+from sqlmodel import Session, and_, distinct, func, inspect, or_, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from core.db.db import get_session
 from core.model.data_models import (
@@ -213,7 +212,7 @@ def update_object(obj, obj_db, session: Session) -> None:
         updated_value = None
 
         # ---------- relationships ----------
-        if isinstance(attr, RelationshipProperty):
+        if name in mapper.relationships:
             if attr.uselist:
                 if incoming is None:
                     updated_value = []
@@ -340,9 +339,9 @@ def request_batch(model: type[T], offset: int, limit: int) -> List[T]:
 
 
 @log_execution_time
-async def _completed_legislative_term(db_session, query_timeout: int) -> LegislativeTerm | None:
+async def _completed_legislative_term(db_session: AsyncSession, query_timeout: int) -> LegislativeTerm | None:
     result = await asyncio.wait_for(
-        db_session.execute(
+        db_session.exec(
             select(LegislativeTerm)
             .where(
                 LegislativeTerm.endDate.is_not(None),  # type: ignore[union-attr]
@@ -354,12 +353,12 @@ async def _completed_legislative_term(db_session, query_timeout: int) -> Legisla
         ),
         timeout=query_timeout,
     )
-    return result.scalars().first()
+    return result.first()
 
 
 @log_execution_time
 async def query_faction_activity(
-    db_session,
+    db_session: AsyncSession,
     *,
     paper_type: PaperTypeEnum | None = None,
     paper_subtype: PaperSubtypeEnum | None = None,
@@ -371,7 +370,7 @@ async def query_faction_activity(
     limit: int | None = None,
     timeout: int = 30,
 ):
-    """Return faction counts, including all ties at the limit boundary."""
+    """Return faction counts, including ties, using a SQLModel AsyncSession."""
     if ranking not in ("ascending", "descending"):
         raise ValueError("ranking must be 'ascending' or 'descending'")
     if limit is not None and limit < 1:
@@ -476,7 +475,7 @@ async def query_faction_activity(
     )
 
     result = await asyncio.wait_for(
-        db_session.execute(statement),
+        db_session.exec(statement),
         timeout=timeout,
     )
     rows = result.all()
