@@ -102,3 +102,7 @@ The frontend `AgUiAgentClient` diffs consecutive snapshots to detect new documen
 | `state.py` | Pydantic state models (`RiskiAgentState`, `TrackedDocument`, `ErrorInfo`, etc.) |
 | `tools.py` | `retrieve_documents` tool (vector search + proposal lookup) and `get_agent_capabilities` tool |
 | `types.py` | Prompt templates, response schemas, agent context type |
+
+### Paper time series (issue #380)
+
+`get_paper_time_series` queries RIS paper metadata directly, grouping by `month`, `quarter` or `year`. Optional inclusive `start_date` and `end_date`, `paper_type`, `faction` and `person` constrain the query. Counts refer to stored `Paper.date` values and explicit originators; missing periods within the requested interval contain zero counts. The tool returns JSON plus a matching structured artifact (`series`: ordered objects with `period_start` and `count`). The graph routes this tool directly to answer generation without requiring document retrieval. Existing document search and capabilities routes remain unchanged.
