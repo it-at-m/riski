@@ -10,6 +10,7 @@ from app.utils.logging import getLogger
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 from langfuse import observe
+from pydantic import ValidationError
 
 router = APIRouter(prefix="/api/ag-ui", tags=["ag-ui"])
 logger = getLogger()
@@ -107,12 +108,19 @@ class SnapshotStripper:
                 slim_messages.append(slim_msg)
 
         # -- Merge tracked_documents with cached state -------------------------
-        raw_docs: list[TrackedDocument | RelevanceUpdate] = snapshot.get("tracked_documents", [])
+        raw_docs = snapshot.get("tracked_documents", [])
         self._merge_docs(raw_docs)
         slim_docs: list[dict[str, Any]] = [doc.to_slim_dict() for doc in self._cached_docs]
 
-        # -- tracked_proposals pass through as model_dump() (already lightweight)
-        tracked_proposals: list[TrackedProposal] = snapshot.get("tracked_proposals", [])
+        # Snapshots may contain either models or already serialized dictionaries.
+        raw_proposals = snapshot.get("tracked_proposals", [])
+        tracked_proposals: list[dict[str, Any]] = []
+        if isinstance(raw_proposals, list):
+            for proposal in raw_proposals:
+                if isinstance(proposal, TrackedProposal):
+                    tracked_proposals.append(proposal.model_dump())
+                elif isinstance(proposal, dict):
+                    tracked_proposals.append(proposal)
 
         # -- error_info pass through (None when no error)
         error_info_raw = snapshot.get("error_info")
@@ -125,7 +133,7 @@ class SnapshotStripper:
         event.snapshot = {
             "messages": slim_messages,
             "tracked_documents": slim_docs,
-            "tracked_proposals": [p.model_dump() for p in tracked_proposals],
+            "tracked_proposals": tracked_proposals,
             "user_query": snapshot.get("user_query", ""),
             "error_info": error_info_dict,
         }
@@ -133,18 +141,32 @@ class SnapshotStripper:
 
     # ------------------------------------------------------------------
 
-    def _merge_docs(self, raw: list[TrackedDocument | RelevanceUpdate]) -> None:
+    def _merge_docs(self, raw: Any) -> None:
         """Update the internal document cache.
 
-        - If the list contains ``TrackedDocument`` entries, replace the cache.
-        - If it contains ``RelevanceUpdate`` entries, patch the cached docs.
+        - Full documents replace the cache; relevance updates patch it.
+        - Entries may be models or serialized dictionaries.
         - Mixed / empty lists are handled gracefully.
         """
-        if not raw:
+        if not isinstance(raw, list) or not raw:
             return
 
-        updates: list[RelevanceUpdate] = [d for d in raw if isinstance(d, RelevanceUpdate)]
-        full_docs: list[TrackedDocument] = [d for d in raw if isinstance(d, TrackedDocument)]
+        updates: list[RelevanceUpdate] = []
+        full_docs: list[TrackedDocument] = []
+        for entry in raw:
+            if isinstance(entry, dict):
+                try:
+                    if "doc_id" in entry:
+                        entry = RelevanceUpdate.model_validate(entry)
+                    elif "id" in entry:
+                        entry = TrackedDocument.model_validate(entry)
+                except ValidationError:
+                    logger.warning("Ignoring invalid tracked document snapshot entry")
+                    continue
+            if isinstance(entry, RelevanceUpdate):
+                updates.append(entry)
+            elif isinstance(entry, TrackedDocument):
+                full_docs.append(entry)
 
         if full_docs:
             # Full replacement (e.g. from the tool node or final snapshot)
