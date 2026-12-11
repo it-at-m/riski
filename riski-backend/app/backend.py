@@ -109,7 +109,7 @@ def create_app() -> FastAPI:
             yield
 
     app.router.lifespan_context = combined_lifespan
-    app.router.routes.extend(mcp_app.routes)
+    app.mount("/", mcp_app)
     return app
 
 
