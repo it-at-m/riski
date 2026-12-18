@@ -10,6 +10,15 @@ param(
     [string]$VersionType
 )
 
+# Release tags are only created from main (issue #222)
+$currentBranch = git rev-parse --abbrev-ref HEAD 2>$null
+if ($LASTEXITCODE -ne 0 -or $currentBranch -ne "main") {
+    if (-not $currentBranch) { $currentBranch = "unknown" }
+    Write-Host "Release tags can only be created from the main branch. Current branch: $currentBranch" -ForegroundColor Red
+    Write-Host "Switch to main (git switch main), pull the latest changes and run the script again." -ForegroundColor Yellow
+    exit 1
+}
+
 # Define available services
 $serviceConfig = @{
     backend = @{
