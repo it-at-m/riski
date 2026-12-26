@@ -1,6 +1,7 @@
 <script setup lang="ts">
 defineProps<{
   title: string;
+  limitationsUrl: string;
 }>();
 </script>
 
@@ -18,7 +19,7 @@ defineProps<{
               dann eine zusammenfassende Antwort basierend auf gefundenen
               relevanten Dokumenten. Bitte beachten Sie die aktuellen
               <a target="_blank" rel="noopener"
-                href="https://ki.muenchen.de/ki-systeme/riski#risiken-und-limitierungen">Risiken und Limitierungen</a>.
+                :href="limitationsUrl">Risiken und Limitierungen</a>.
             </p>
             <div style="margin-bottom: 24px"></div>
             <slot></slot>

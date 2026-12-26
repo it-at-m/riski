@@ -12,6 +12,7 @@ import StepProgress from "@/components/common/step-progress.vue";
 const props = defineProps<{
   riskiAnswer?: RiskiAnswer;
   isStreaming?: boolean;
+  limitationsUrl: string;
 }>();
 
 const emit = defineEmits<{
@@ -163,7 +164,7 @@ async function copyAnswer() {
           <a
             target="_blank"
             rel="noopener"
-            href="https://ki.muenchen.de/ki-systeme/riski#risiken-und-limitierungen"
+            :href="limitationsUrl"
             >Risiken und Limitierungen</a
           >.
         </p>
