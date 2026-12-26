@@ -30,6 +30,9 @@ const title = ref("RIS KI-Suche (Beta-Version)");
 const version = ref("unknown");
 const frontendVersion = ref("unknown");
 const documentationUrl = ref("https://ki.muenchen.de/");
+const limitationsUrl = ref(
+  "https://ki.muenchen.de/ki-systeme/riski#risiken-und-limitierungen"
+);
 const contactUrl = ref("https://risi.muenchen.de/risi/service/kontakt");
 const impressumUrl = ref("https://risi.muenchen.de/risi/service/impressum");
 const townhallbulletinUrl = ref("https://stadt.muenchen.de/infos/ru-aboservice.html");
@@ -41,6 +44,8 @@ onMounted(async () => {
     version.value = config.version;
     frontendVersion.value = config.frontend_version;
     documentationUrl.value = config.documentation_url;
+    // The backend may be older than the frontend and not provide this URL yet
+    limitationsUrl.value = config.limitations_url ?? limitationsUrl.value;
     contactUrl.value=config.contact_url;
     impressumUrl.value=config.impressum_url;
     townhallbulletinUrl.value=config.townhallbulletin_url;
@@ -127,7 +132,10 @@ const submitQuery = (query: string) => {
       <div v-html="customIconsSprite" />
       <div v-html="riskiIconsSprite" />
 
-      <riski-intro :title="title">
+      <riski-intro
+        :title="title"
+        :limitations-url="limitationsUrl"
+      >
         <riski-searchbar
           id="riski-searchbar"
           :submit-query="submitQuery"
@@ -209,6 +217,7 @@ const submitQuery = (query: string) => {
                 <riski-response-card
                   :riski-answer="found_answer"
                   :is-streaming="loading"
+                  :limitations-url="limitationsUrl"
                   @suggest="submitQuery"
                 ></riski-response-card>
               </div>
@@ -243,7 +252,7 @@ const submitQuery = (query: string) => {
                 <a
                   target="_blank"
                   rel="noopener"
-                  href="https://ki.muenchen.de/ki-systeme/riski#risiken-und-limitierungen"
+                  :href="limitationsUrl"
                   >Dokumentation</a
                 >.
               </template>

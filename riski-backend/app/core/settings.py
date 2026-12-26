@@ -64,6 +64,10 @@ class BackendSettings(AppBaseSettings):
     frontend_version: str = Field(default="DUMMY FOR GITHUBACTION", description="The version of the riski frontend.")
     title: str = Field(default="RIS KI-Suche (Beta-Version)", description="The title of the application.")
     documentation_url: str = Field(default="https://ki.muenchen.de", description="The URL to the documentation.")
+    limitations_url: str = Field(
+        default="https://ki.muenchen.de/ki-systeme/riski#risiken-und-limitierungen",
+        description="The URL to the information about risks and limitations of the RISKI service.",
+    )
     contact_url: str = Field(
         default="https://risi.muenchen.de/risi/service/kontakt",
         description="The URL to the contact page for inquiries regarding RISKI service.",
