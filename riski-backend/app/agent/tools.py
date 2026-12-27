@@ -127,27 +127,24 @@ async def retrieve_documents(
     so the guard node can write them directly into state without parsing
     message content.
     """
+    if runtime.context is not None:
+        config = {**config, "configurable": runtime.context}
+    return await search_documents(query, config)
+
+
+async def search_documents(query: str, config: RunnableConfig) -> tuple[str, RetrieveDocumentsArtifact]:
+    """Shared read-only retrieval for the agent and HTTP/MCP API."""
+    context = config["configurable"]
+    vectorstore = context["vectorstore"]
+    db_sessionmaker = context["db_sessionmaker"]
+    top_k_docs = context["top_k_docs"]
+    db_query_timeout_seconds = context["db_query_timeout_seconds"]
+    db_query_total_timeout_seconds = context["db_query_total_timeout_seconds"]
+    vectorstore_timeout_seconds = context["vectorstore_timeout_seconds"]
+    force_vectorstore_timeout = context.get("force_vectorstore_timeout", False)
+    force_db_timeout = context.get("force_db_timeout", False)
     try:
         logger.info(f"Retrieving documents for query: {query}")
-        if runtime.context is None:
-            vectorstore = config["configurable"]["vectorstore"]
-            db_sessionmaker = config["configurable"]["db_sessionmaker"]
-            top_k_docs = config["configurable"]["top_k_docs"]
-            db_query_timeout_seconds = config["configurable"]["db_query_timeout_seconds"]
-            db_query_total_timeout_seconds = config["configurable"]["db_query_total_timeout_seconds"]
-            vectorstore_timeout_seconds = config["configurable"]["vectorstore_timeout_seconds"]
-            force_vectorstore_timeout: bool = config["configurable"].get("force_vectorstore_timeout", False)
-            force_db_timeout: bool = config["configurable"].get("force_db_timeout", False)
-        else:
-            vectorstore = runtime.context["vectorstore"]
-            db_sessionmaker = runtime.context["db_sessionmaker"]
-            top_k_docs = runtime.context["top_k_docs"]
-            db_query_timeout_seconds = runtime.context["db_query_timeout_seconds"]
-            db_query_total_timeout_seconds = runtime.context["db_query_total_timeout_seconds"]
-            vectorstore_timeout_seconds = runtime.context["vectorstore_timeout_seconds"]
-            force_vectorstore_timeout = runtime.context.get("force_vectorstore_timeout", False)
-            force_db_timeout = runtime.context.get("force_db_timeout", False)
-            logger.debug(f"Using context: {runtime.context} of type {type(runtime.context)}")
 
         # Step 1: Perform similarity search in the vector store
         if force_vectorstore_timeout:
@@ -201,6 +198,8 @@ async def retrieve_documents(
         )
 
         return content_summary, artifact
+    except ToolException:
+        raise
     except asyncio.TimeoutError:
         logger.error(f"retrieve_documents timed out waiting for DB query (timeout={db_query_total_timeout_seconds}s)")
         raise ToolException("TIMEOUT: database query timed out")

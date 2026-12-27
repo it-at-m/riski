@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 from logging import Logger
 
@@ -15,7 +16,7 @@ from langgraph.checkpoint.redis import AsyncShallowRedisSaver
 from redis.asyncio import Redis as AsyncRedis
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from .riski_agent import build_riski_graph
+from .riski_agent import build_guard_nodes, build_riski_graph
 from .tools import get_agent_capabilities, retrieve_documents
 from .types import AGENT_CAPABILITIES_PROMPT, CHECK_DOCUMENT_PROMPT_TEMPLATE
 
@@ -29,7 +30,12 @@ logger: Logger = getLogger()
 
 
 async def build_agent(
-    vectorstore: PGVectorStore, db_sessionmaker: async_sessionmaker, callbacks: Callbacks, lf_client: Langfuse
+    vectorstore: PGVectorStore,
+    db_sessionmaker: async_sessionmaker,
+    callbacks: Callbacks,
+    lf_client: Langfuse,
+    *,
+    retrieval_config: dict | None = None,
 ) -> LangGraphAgent:
     """
     Constructs and returns a configured RISKI LangGraphAgent with a custom graph.
@@ -96,6 +102,22 @@ async def build_agent(
             e,
         )
         agent_capabilities = AGENT_CAPABILITIES_PROMPT
+
+    if retrieval_config is not None:
+        _, _, check_document, _ = build_guard_nodes(
+            chat_model,
+            relevance_check_model,
+            check_document_prompt_template=check_document_prompt_template,
+            force_llm_timeout=settings.force_llm_timeout,
+        )
+        # Shared across MCP/REST requests, not just within a single search.
+        semaphore = asyncio.Semaphore(settings.check_document_max_concurrency)
+
+        async def limited_check_document(state):
+            async with semaphore:
+                return await check_document(state)
+
+        retrieval_config["document_checker"] = limited_check_document
 
     graph = build_riski_graph(
         chat_model=chat_model,
