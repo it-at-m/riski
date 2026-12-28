@@ -20,7 +20,7 @@
     "vitepress-mermaid-renderer": "1.2.3",
     "vitepress-plugin-lightbox": "1.0.3",
     "vitepress-plugin-llms": "^1.15.0",
-    "vue": "^3.5.44"
+    "vue": "^3.5.46"
   },
   "engines": {
     "node": ">=26.13 <27",
