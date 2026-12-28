@@ -32,9 +32,9 @@ pgvector = [
 [dependency-groups]
 dev = [
     "pre-commit==4.7.0",
-    "ty==0.0.87",
-    "pytest==9.1.1",
-    "faststream[kafka]==0.7.7",
+    "ty==0.0.115",
+    "pytest==9.2.0",
+    "faststream[kafka]==0.7.9",
     "ruff>=0.14.11",
     "python-dotenv>=1.2.1",
 ]
@@ -46,7 +46,7 @@ core = { path = "../riski-core" }
 pythonpath = ["."]
 
 [build-system]
-requires = ["uv_build>=0.13.1,<0.14.0"]
+requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
 
 
