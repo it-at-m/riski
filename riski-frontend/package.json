@@ -38,7 +38,7 @@
   "overrides": {
     "@vue/test-utils": {
       "js-beautify": {
-        "glob": "14.0.6"
+        "glob": "14.0.9"
       }
     }
   },
